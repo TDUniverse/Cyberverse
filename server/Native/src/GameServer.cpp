@@ -247,9 +247,18 @@ void GameServer::PollIncomingMessages()
                     continue;
                 }
 
-                // extra pain due to C# ABI
-                auto init_auth_abi = new InitAuthServerBoundCSharp(init_auth);
-                AddToRecvQueue(frame.message_type, pIncomingMsg->m_conn, frame.channel_id, reinterpret_cast<uintptr_t>(init_auth_abi));
+                // The C# copy only has room for this many bytes, so reject longer names instead of cutting them off.
+                constexpr auto max_username = sizeof(InitAuthServerBoundCSharp::username);
+                if (init_auth.username.size() > max_username)
+                {
+                    fprintf(stderr, "Faulty packet: InitAuthServerBound username is longer than %zu bytes\n", max_username);
+                    pIncomingMsg->Release();
+                    continue;
+                }
+
+                // C# can't read the std::string, so it gets a fixed size copy. Queued like every other packet, so it's
+                // malloc'd and message_data_release's free() matches.
+                AddToRecvQueue(frame.message_type, pIncomingMsg->m_conn, frame.channel_id, InitAuthServerBoundCSharp(init_auth));
             }
             break;
 
