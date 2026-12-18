@@ -8,7 +8,9 @@ on:
 jobs:
   server-tests:
     # The layout tests compare the C# protocol structs with the C++ ones as clang lays them out on the runner's
-    # platform, so run them on both platforms the server runs on. Both runner images ship clang.
+    # platform, so run them on both platforms the server runs on. On Linux they use the image's clang++ with libstdc++.
+    # On Windows they use the clang++ bundled with Visual Studio, not the image's standalone LLVM on the PATH: the MSVC
+    # STL rejects clang versions older than the one its Visual Studio ships.
     strategy:
       matrix:
         os: [ ubuntu-latest, windows-latest ]

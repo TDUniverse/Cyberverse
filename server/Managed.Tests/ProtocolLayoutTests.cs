@@ -11,7 +11,7 @@ namespace Cyberverse.Server.Tests;
 /// <summary>
 /// The native layer hands the structs in Cyberverse.Server.NativeLayer to and from C# as raw memory, so their marshaled
 /// layout has to match the C++ struct of the same name in shared/protocol or server/Native/src/api/message.h. The C++
-/// layouts come from clang (which has to be on the PATH), compiled for this machine's platform, so nothing here is
+/// layouts come from clang (see <see cref="FindClang"/>), compiled for this machine's platform, so nothing here is
 /// maintained by hand. Field names are compared ignoring case, so C# can keep its own naming.
 /// </summary>
 public partial class ProtocolLayoutTests
@@ -75,35 +75,78 @@ public partial class ProtocolLayoutTests
         try
         {
             var zppBits = Path.Combine(root.FullName, "server", "Native", "deps", "zpp_bits");
-            var start = new ProcessStartInfo("clang++")
-            {
-                ArgumentList = { "-std=c++20", "-fsyntax-only", "-w", "-I", zppBits, "-Xclang", "-fdump-record-layouts", file },
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            Process clang;
+            var clang = FindClang();
+            (int ExitCode, string Stdout, string Stderr) result;
             try
             {
-                clang = Process.Start(start)!;
+                result = Run(clang, "-std=c++20", "-fsyntax-only", "-w", "-I", zppBits, "-Xclang", "-fdump-record-layouts", file);
             }
             catch (System.ComponentModel.Win32Exception e)
             {
-                throw new InvalidOperationException("clang++ has to be on the PATH to read the C++ struct layouts", e);
+                throw new InvalidOperationException(
+                    $"Could not start {clang} to read the C++ struct layouts. {ClangHint}", e);
             }
-            using var _ = clang;
-            var stdout = clang.StandardOutput.ReadToEndAsync();
-            var stderr = clang.StandardError.ReadToEndAsync();
-            clang.WaitForExit();
-            if (clang.ExitCode != 0)
+            if (result.ExitCode != 0)
             {
-                throw new InvalidOperationException($"clang++ failed ({clang.ExitCode}):\n{stderr.Result}");
+                var version = Run(clang, "--version").Stdout.Split('\n')[0].Trim();
+                throw new InvalidOperationException(
+                    $"{clang} ({version}) failed ({result.ExitCode}). {ClangHint}\n{result.Stderr}");
             }
-            return ParseLayouts(stdout.Result);
+            return ParseLayouts(result.Stdout);
         }
         finally
         {
             File.Delete(file);
         }
+    }
+
+    private const string ClangHint = "Set CLANG to a clang++ that the C++ standard library on this machine accepts; " +
+                                     "on Windows, that is the one in the newest Visual Studio's \"C++ Clang Compiler " +
+                                     "for Windows\" component.";
+
+    /// <summary>
+    /// The compiler for the layouts: $CLANG if set, else on Windows the clang++ that the newest Visual Studio ships,
+    /// else clang++ from the PATH. On Windows clang compiles against the newest Visual Studio's STL, which rejects clang
+    /// versions older than the one shipped with it (STL1000), so a standalone LLVM on the PATH breaks whenever Visual
+    /// Studio updates. The newest instance is taken on purpose, because that is the one clang takes its STL from.
+    /// </summary>
+    private static string FindClang()
+    {
+        if (Environment.GetEnvironmentVariable("CLANG") is { Length: > 0 } clang)
+        {
+            return clang;
+        }
+        if (OperatingSystem.IsWindows())
+        {
+            var vswhere = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                "Microsoft Visual Studio", "Installer", "vswhere.exe");
+            if (File.Exists(vswhere)
+                && Run(vswhere, "-latest", "-products", "*", "-property", "installationPath") is (0, var vs, _)
+                && vs.Trim() is { Length: > 0 } installation)
+            {
+                var host = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "ARM64" : "x64";
+                var bundled = Path.Combine(installation, "VC", "Tools", "Llvm", host, "bin", "clang++.exe");
+                if (File.Exists(bundled))
+                {
+                    return bundled;
+                }
+            }
+        }
+        return "clang++";
+    }
+
+    private static (int ExitCode, string Stdout, string Stderr) Run(string program, params string[] arguments)
+    {
+        var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+        using var process = Process.Start(start)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        process.WaitForExit();
+        return (process.ExitCode, stdout.Result, stderr.Result);
     }
 
     // Each dump starts with "  0 | struct Name", lists direct members as "  <offset> |   <type> <name>" (nested members
